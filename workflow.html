@@ -40,7 +40,7 @@
         <div class="view-toolbar"><button class="text-button" data-action="back">‹ 流程库</button></div>
         <div id="flow-sources" class="source-actions" hidden><button id="source-chat" class="secondary" data-source-icon="chat">导入聊天</button><button id="source-skill" class="secondary" data-source-icon="skill">导入 Skill</button><button id="source-prompts" class="secondary" data-source-icon="prompts">导入 Prompts</button><button id="source-markdown" class="secondary" data-source-icon="file">导入 Markdown</button></div>
         <input id="flow-title" class="flow-title" placeholder="给这个流程起个名字" aria-label="流程名称">
-        <div class="directory-row"><button id="directory-name" class="text-button" data-action="bind-folder">选择附件目录</button></div>
+        <div class="directory-row"><button id="directory-name" class="text-button" data-action="bind-folder">选择附件目录</button><button type="button" id="refresh-source" class="text-button" data-action="refresh-source" aria-label="刷新流程和附件" title="从目录刷新流程和附件"><svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1"/></svg></button></div>
         <div id="missing-files" class="missing-files" hidden><span id="missing-count"></span></div>
         <div id="steps" class="steps"></div>
         <button class="add-step" data-action="add-step">＋ 添加一步</button>

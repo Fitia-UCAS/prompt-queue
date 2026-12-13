@@ -95,6 +95,26 @@ with TemporaryDirectory(prefix='pq-import-progress-') as profile:
             flows = import_chat(updated_chat)
             assert len(flows) == 1 and flows[0]['id'] == original['id'] and len(flows[0]['steps']) == 3
 
+            # Refresh the renamed flow directly from disk, including already matched attachments.
+            page.evaluate("""async chat => {
+                const folder = sourceDirectory.handle;
+                for (const [name, text] of [['chat.md', chat], ['needed.txt', 'refreshed bytes']]) {
+                    const file = await folder.getFileHandle(name, {create:true});
+                    const writer = await file.createWritable();
+                    await writer.write(text);
+                    await writer.close();
+                }
+            }""", updated_chat.replace('读取最新技能。', '刷新后的步骤。'))
+            refresh = page.get_by_role('button', name='刷新流程和附件')
+            refresh.click()
+            page.get_by_text('已刷新 3 步，已匹配 1 个附件', exact=True).wait_for(timeout=8000)
+            refreshed = page.evaluate('async () => (await PromptFlowStore.readLibrary()).flows')
+            assert len(refreshed) == 1 and refreshed[0]['id'] == original['id']
+            assert refreshed[0]['steps'][0]['text'] == '刷新后的步骤。'
+            ref = refreshed[0]['steps'][1]['attachment']['id']
+            assert page.evaluate('async id => new TextDecoder().decode((await PromptFlowStore.getFile(id)).bytes)', ref) == 'refreshed bytes'
+            assert refresh.evaluate("b => b.querySelector('svg').getBoundingClientRect().width === parseFloat(getComputedStyle(document.querySelector('#directory-name')).fontSize)")
+
             # A previously selected directory can lose permission. Cached content must be identified.
             page.evaluate("() => { FileSystemDirectoryHandle.prototype.queryPermission = async () => 'prompt'; }")
             page.locator('#chat-file').set_input_files({'name':'chat.md','mimeType':'text/markdown','buffer':updated_chat.encode()})

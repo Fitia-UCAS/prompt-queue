@@ -51,6 +51,18 @@
       } else await visit({ name, path: path + name, getFile: () => directoryRead(() => entry.getFile()) });
     }
   }
+  async function findChat(directory, flow) {
+    const names = flow.chatFilename ? [flow.chatFilename] :
+      ['.md', '.markdown', '.txt'].map(ext => flow.title + ext);
+    const matches = [];
+    await walk(directory, entry => {
+      if (names.some(name => name.toLowerCase() === entry.name.toLowerCase())) matches.push(entry);
+    });
+    if (matches.length !== 1) throw new Error(matches.length
+      ? '目录中有多个同名聊天文件，请用「导入聊天」选择源文件'
+      : '当前附件目录找不到聊天源文件，请用「导入聊天」选择源文件');
+    return matches[0].getFile();
+  }
   async function match(flow, directory, store) {
     const missing = flow.steps.filter((s) => missingOf(s).length),
       wanted = new Set(missing.flatMap((s) => missingOf(s).map((ref) => ref.name)));
@@ -144,6 +156,6 @@
     const remaining = missing.reduce((n, s) => n + missingOf(s).length, 0);
     return { matched, remaining, ambiguous, cached: live ? 0 : matched, permissionRequired: !live && remaining > 0 };
   }
-  root.PromptFlowFileMatch = { match, canMatch, sourceText, sourceHint };
+  root.PromptFlowFileMatch = { match, findChat, canMatch, sourceText, sourceHint };
   if (typeof module !== 'undefined') module.exports = root.PromptFlowFileMatch;
 })(globalThis);

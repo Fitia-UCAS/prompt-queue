@@ -288,6 +288,8 @@ function displayEditor(openSingle = false) {
   $('source-chat').title = '从聊天记录导入，替换当前流程的全部步骤';
   for (const id of ['source-skill', 'source-prompts', 'source-markdown'])
     $(id).hidden = !creationMode;
+  $('refresh-source').hidden = !sourceDirectory || !hasContent(editor);
+  $('refresh-source').disabled = chatImportPending || !!locked();
   $('flow-title').value = editor.title;
   $('flow-title').disabled = !!locked();
   $('run').disabled = !!(runState && M.ACTIVE.has(runState.status));
@@ -462,6 +464,7 @@ async function importChat(file) {
   const text = await importStage('正在读取聊天记录', () => file.text());
   const parsed = await importStage('正在解析聊天轮次', () => C.parse(text));
   const value = await importStage('正在还原记录中的附件', () => C.materialize(parsed, S));
+  value.chatFilename = file.name;
   if (current) {
     if (view !== 'editor' || editor?.id !== current.id)
       throw new Error('流程已切换，请在要更新的流程中重新导入');
@@ -547,6 +550,39 @@ async function matchSource(flow) {
     return { matched: 0, remaining: flow.steps.filter((s) => s.missingAttachment).length };
   return PromptFlowFileMatch.match(flow, sourceDirectory.handle, S);
 }
+async function refreshSource() {
+  const current = editor;
+  const directory = sourceDirectory?.handle;
+  if (!current || !directory || chatImportPending || locked()) return;
+  const snapshot = JSON.stringify(current);
+  chatImportPending = true;
+  $('refresh-source').disabled = $('source-chat').disabled = true;
+  try {
+    if (await directory.requestPermission({ mode: 'read' }) !== 'granted')
+      throw new Error('需要读取附件目录的权限才能刷新');
+    const file = await importStage('正在查找聊天源文件', () => PromptFlowFileMatch.findChat(directory, current));
+    const parsed = C.parse(await file.text());
+    if (!parsed.steps.length) throw new Error('聊天源文件没有可导入的步骤');
+    const next = await C.materialize(parsed, S);
+    const report = await importStage('正在刷新附件', () => PromptFlowFileMatch.match(next, directory, S));
+    if (report.remaining || report.cached || report.permissionRequired)
+      throw new Error('未刷新：请检查目录权限以及缺失或同名的附件');
+    if (view !== 'editor' || editor !== current || JSON.stringify(editor) !== snapshot ||
+        sourceDirectory?.handle !== directory || locked())
+      throw new Error('流程或目录已更改，请重新刷新');
+    next.steps.forEach((step, i) => {
+      const old = current.steps[i];
+      if (old && old.text === step.text && old.title === step.title) step.enabled = old.enabled;
+    });
+    editor = M.flow({ ...current, steps: next.steps, importNotes: next.importNotes, chatFilename: file.name });
+    await persist();
+    if (view === 'editor') displayEditor();
+    notice(`已刷新 ${next.steps.length} 步，已匹配 ${report.matched} 个附件`, true);
+  } finally {
+    chatImportPending = false;
+    $('refresh-source').disabled = $('source-chat').disabled = !!locked();
+  }
+}
 async function matchFiles() {
   const flow = editor;
   if (!flow) return;
@@ -575,7 +611,10 @@ async function bindFolder() {
   }
   sourceDirectory = await importStage('正在切换附件目录', () => S.saveDirectory(handle));
   $('directory-name').textContent = handle.name;
-  if (editor) await matchFiles();
+  if (editor) {
+    displayEditor();
+    await matchFiles();
+  }
   else notice(`已选择 ${handle.name}`, true);
 }
 async function importSources(items, title) {
@@ -661,6 +700,7 @@ const actions = {
     await persist();
     $('steps').lastElementChild.open = true;
   },
+  'refresh-source': refreshSource,
   'bind-folder': bindFolder,
   'match-files': matchFiles
 };
@@ -855,7 +895,7 @@ $('chat-file').onchange = task(async (event) => {
     await importChat(file);
   } finally {
     chatImportPending = false;
-    $('source-chat').disabled = !!locked();
+    $('refresh-source').disabled = $('source-chat').disabled = !!locked();
   }
 });
 $('source-chat').onclick = () => $('chat-file').click();

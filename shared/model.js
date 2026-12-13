@@ -121,6 +121,7 @@
       title: String(value.title || '未命名流程').slice(0, 180),
       description: String(value.description || '').slice(0, 2000),
       steps: value.steps.map(step),
+      ...(value.chatFilename ? { chatFilename: String(value.chatFilename) } : {}),
       importNotes: Array.isArray(value.importNotes)
         ? value.importNotes.map(String).slice(0, 50)
         : [],
