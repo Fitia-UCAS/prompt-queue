@@ -1,6 +1,6 @@
 {
   "name": "prompt-queue",
-  "version": "0.6.34",
+  "version": "0.6.37",
   "private": true,
   "scripts": {
     "test": "node --test tests/unit/*.test.cjs",

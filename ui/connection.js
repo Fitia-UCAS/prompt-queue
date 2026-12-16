@@ -84,15 +84,6 @@ async function selectedTab() {
     throw new Error('请先打开 ChatGPT、Gemini 或 DeepSeek。');
   return tab;
 }
-export async function compatibility() {
-  const tab = await target();
-  if (!tab?.id || !tab.url || platformFor(tab.url) === 'other') return false;
-  try {
-    return (await callTab(tab.id, 'COMPAT_CHECK', undefined)).ready;
-  } catch {
-    return false;
-  }
-}
 export async function insertPrompt(prompt) {
   const tab = await selectedTab();
   try {

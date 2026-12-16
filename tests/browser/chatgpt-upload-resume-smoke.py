@@ -30,10 +30,24 @@ with TemporaryDirectory(prefix='pc-chatgpt-upload-',dir=str(OUT)) as profile:
    worker=context.service_workers[0] if context.service_workers else context.wait_for_event('serviceworker')
    base='/'.join(worker.url.split('/')[:3])+'/'
    target=context.new_page();target.route('https://chatgpt.com/**',lambda route:route.fulfill(status=200,content_type='text/html',body=HTML));target.goto('https://chatgpt.com/c/upload-resume')
-   attachment_prompt = 'Read this file.' if WAITING_TO_SEND else ''
+   attachment_prompt = '请按 notes.md 解释脚本，结果写到 output.json。' if WAITING_TO_SEND else ''
    if WAITING_TO_SEND:
+    target.locator('#prompt-textarea').evaluate("editor => {editor.innerHTML='<p>My draft</p><p>Second line</p>'}")
+    target.once('dialog', lambda dialog: dialog.accept())
     target.evaluate('''() => {
-     document.querySelector('input[type="file"]').addEventListener('change', () => {
+     const input = document.querySelector('#prompt-textarea');
+     const shell = document.createElement('div');
+     input.replaceWith(shell);
+     shell.append(input);
+     document.querySelector('[data-testid="send-button"]').addEventListener('click', () => {
+      window.firstParagraphs = Array.from(document.querySelectorAll('#prompt-textarea p'), p => p.textContent);
+     }, {capture: true, once: true});
+     document.querySelector('input[type="file"]').addEventListener('change', event => {
+      const status = document.createElement('span');
+      status.setAttribute('role','status');
+      status.textContent = '正在处理 ' + event.target.files[0].name;
+      event.target.closest('form').append(status);
+      setTimeout(() => status.remove(), 2200);
       document.querySelector('[data-testid="send-button"]').disabled = true;
       window.uploadReady = true;
      });
@@ -74,10 +88,10 @@ with TemporaryDirectory(prefix='pc-chatgpt-upload-',dir=str(OUT)) as profile:
     panel.on('console', lambda message: errors.append(message.text) if message.type == 'error' else None)
     target.locator('#prompt-textarea').fill('A user draft')
     panel.locator('#resume').click()
-    panel.locator('#notice').get_by_text('请先核对并清空残留草稿和附件', exact=False).wait_for()
+    panel.locator('#notice').get_by_text('草稿或对话与暂停时不同', exact=False).wait_for()
     assert target.locator('#prompt-textarea').inner_text()=='A user draft'
     assert not any('[PromptQueue UI]' in error for error in errors), errors
-    target.locator('#prompt-textarea').fill('')
+    target.locator('#prompt-textarea').fill(attachment_prompt)
    target.evaluate('uploadReady=true');panel.locator('#resume').click()
    deadline=time.monotonic()+25;left_pause=False
    while time.monotonic()<deadline:
@@ -89,13 +103,15 @@ with TemporaryDirectory(prefix='pc-chatgpt-upload-',dir=str(OUT)) as profile:
    assert run['status']=='completed',run
    assert target.evaluate('sendCount')==3 and target.evaluate('filesSeen')==[{'name':'02-anadiplosis-information-linkage.md','size':3}]
    if WAITING_TO_SEND:
-    assert target.locator('[data-message-author-role="user"] .whitespace-pre-wrap').all_text_contents()==['First', attachment_prompt, 'Last']
+    texts = target.locator('[data-message-author-role="user"] .whitespace-pre-wrap').all_text_contents()
+    assert target.evaluate('firstParagraphs')==['My draft','Second line','First'], texts
+    assert texts[1:]==[attachment_prompt, 'Last'], texts
    diagnostic=panel.evaluate('()=>chrome.runtime.sendMessage({type:"PF_DIAGNOSTIC"})')['diagnostic']
    assert diagnostic['upload']['v']==3 and diagnostic['upload']['operation']['step']==2 and diagnostic['upload']['stage']=='observing',diagnostic['upload']
    if '--truncated' in sys.argv:
     assert diagnostic['upload']['identity']['state']=='match' and diagnostic['upload']['matchMode']=='matched-prefix',diagnostic['upload']
    report={'version':diagnostic['version'],'environment':'loaded extension, isolated Edge with local ChatGPT DOM; not a live account','checks':['Text, Markdown-only, text complete','Pause during upload then Run reuses the existing attachment; one file selection, three sends','Composer node replacement within the same form is accepted when draft is unchanged','ChatGPT upload diagnostics expose preview, processing, send readiness and reuse']}
    if WAITING_TO_SEND:
-    report['checks'][0:2] = ['Pause while waiting for Send clears only the extension draft', 'Resume preserves a manual draft and displays the rejection without an extension error', 'Resume reuses the attachment and sends the original text once']
+    report['checks'][0:2] = ['Confirmed draft is included only in the first step', 'Pause while waiting for Send clears only the extension draft', 'Resume preserves a manual draft and displays the rejection without an extension error', 'Resume reuses the attachment and sends the original text once']
    (OUT/('chatgpt-truncated-upload-report.json' if '--truncated' in sys.argv else 'chatgpt-upload-resume-report.json')).write_text(json.dumps(report,indent=2),encoding='utf-8');print(json.dumps(report,indent=2))
   finally:context.close()

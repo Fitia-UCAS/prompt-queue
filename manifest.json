@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PromptQueue",
-  "version": "0.6.34",
+  "version": "0.6.37",
   "description": "Queue prompts and attachments in ChatGPT, Gemini, and DeepSeek, then run each step after the previous reply finishes.",
   "permissions": [
     "storage",

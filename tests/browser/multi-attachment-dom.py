@@ -70,6 +70,59 @@ with sync_playwright() as p:
     }''',REAL_NAMES)
     results['real_chatgpt_three_cards']={'expected':'match','observed':real_result}
     page.close()
+    # The composer announces a filename while the real card is still visible.
+    # The announcement may also be the only text left after the card disappears.
+    page=browser.new_page()
+    page.set_content(html(['sample.txt']))
+    for source in ['shared/platforms.js', 'shared/model.js']:
+        page.add_script_tag(content=(ROOT/source).read_text(encoding='utf-8'))
+    page.evaluate("window.PromptChainMessages={read:()=>({messages:[]})};PromptFlowModel.platforms.providerFor=()=> 'chatgpt'")
+    page.add_script_tag(content=(ROOT/'content/supervisor-engine.js').read_text(encoding='utf-8'))
+    states=page.evaluate("""() => {
+      const form=document.querySelector('form'), file=form.querySelector('.attach'), ref={name:'sample.txt'};
+      const sample=()=>{
+        const one=PromptFlowSupervisor.scanAttachment(form,ref);
+        const set=PromptFlowSupervisor.scanAttachmentSet(form,[ref]);
+        return [one.state,one.cards.length,set.state,set.cardCount,one.alias||''];
+      };
+      const editor=form.querySelector('#prompt-textarea');
+      const shell=document.createElement('div');
+      editor.replaceWith(shell);
+      shell.append(editor);
+      editor.innerHTML='<p>参考 notes.md 和 config.json，执行 tool.py。</p>';
+      const withDraft=sample();
+      file.remove();
+      const draftOnly=sample();
+      form.prepend(file);
+      editor.textContent='';
+      const status=document.createElement('div');
+      status.setAttribute('role','status');
+      status.setAttribute('aria-atomic','true');
+      status.innerHTML='<span>正在处理 sample.txt</span>';
+      form.append(status);
+      const rows={withDraft,draftOnly,processing:sample()};
+      file.remove();
+      rows.statusOnly=sample();
+      form.prepend(file);
+      file.querySelector('span').textContent='other.txt';
+      rows.wrongFile=sample();
+      file.querySelector('span').textContent='sample(1).txt';
+      rows.renamed=sample();
+      status.textContent='';
+      rows.finished=sample();
+      file.querySelector('span').textContent='sample.txt';
+      form.prepend(file.cloneNode(true));
+      rows.duplicate=sample();
+      return rows;
+    }""")
+    assert states['withDraft']==['match',1,'match',1,''],states
+    assert states['draftOnly']==['none',0,'missing',0,''],states
+    assert states['processing']==['match',1,'match',1,''],states
+    assert states['statusOnly']==['none',0,'missing',0,''],states
+    assert states['wrongFile']==['mismatch',1,'conflict',1,''],states
+    assert states['renamed']==states['finished']==['match',1,'match',1,'sample(1).txt'],states
+    assert states['duplicate']==['mismatch',2,'conflict',2,''],states
+    page.close()
     # ChatGPT rewrites characters that are unsafe in a filename (：，、 become _),
     # so the card text no longer equals the stored name.
     sanitized=['穿书反派_修为尽失_女主逆推.txt','我杂役弟子_女主怎么全跑过来了.txt']

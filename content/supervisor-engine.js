@@ -1,6 +1,7 @@
 (() => {
+  const ENGINE_VERSION = 13;
   if (
-    globalThis.PromptFlowSupervisor?.engineVersion === 11 &&
+    globalThis.PromptFlowSupervisor?.engineVersion === ENGINE_VERSION &&
     globalThis.PromptFlowSupervisor.readerVersion === globalThis.PromptChainMessages?.version
   ) return;
   const SETTLE_SAMPLE_MS = 850;
@@ -90,6 +91,8 @@
     return null;
   }
   function ctext(c) {
+    const adapter = globalThis.PromptChainSiteAdapter;
+    if (adapter?.readComposer) return clean(adapter.readComposer(c));
     return clean(c instanceof HTMLTextAreaElement ? c.value : c?.innerText || c?.textContent);
   }
   function fill(c, val) {
@@ -173,8 +176,13 @@
       null
     );
   }
+  // Wrappers can contain both a preview and unrelated filenames from the draft
+  // or a live announcement. Exclude those subtrees even when reading a parent.
+  const NON_ATTACHMENT_CONTENT =
+    '[role="status"],[role="progressbar"],textarea,[role="textbox"],[contenteditable]:not([contenteditable="false"])';
   const ATTACHMENT_EXCLUDED =
-    '[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],nav,aside,article,[data-message-author-role]';
+    '[role="dialog"],[role="menu"],[role="listbox"],[role="tooltip"],nav,aside,article,[data-message-author-role],' +
+    NON_ATTACHMENT_CONTENT;
   const INVISIBLE_CHARS = /[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g;
   const DASH_CHARS = /[\u2010\u2011\u2012\u2013\u2014\u2212]/g;
   const PICKER_LABEL = /^(?:attach|upload|add\s+(?:file|photo|attachment)|添加|上传|选择文件)/i;
@@ -292,7 +300,6 @@
     // every card of a row visible to the scanner.
     for (const node of root.querySelectorAll('span,div,a,p,strong,li')) {
       if (!rendered(node) || node.closest(ATTACHMENT_EXCLUDED)) continue;
-      if (node.isContentEditable || node.closest('[contenteditable="true"]')) continue;
       const text = nameNorm(cardText(node));
       if (!nameCarrier(text, node)) continue;
       seeds.push(node);
@@ -309,9 +316,10 @@
     return true;
   }
   function cardText(card) {
+    if (card.matches(NON_ATTACHMENT_CONTENT)) return '';
     const clone = card.cloneNode(true);
     clone
-      .querySelectorAll('button,[role="button"],svg,img[aria-hidden="true"]')
+      .querySelectorAll('button,[role="button"],svg,img[aria-hidden="true"],' + NON_ATTACHMENT_CONTENT)
       .forEach((node) => node.remove());
     return clone.textContent;
   }
@@ -326,10 +334,9 @@
     push(cardText(card), 'text');
     const nodes = [
       card,
-      ...[...card.querySelectorAll('[aria-label],[title],[alt],[data-filename],[download]')].slice(
-        0,
-        30
-      )
+      ...[...card.querySelectorAll('[aria-label],[title],[alt],[data-filename],[download]')]
+        .filter((node) => !node.closest(NON_ATTACHMENT_CONTENT))
+        .slice(0, 30)
     ];
     for (const node of nodes)
       for (const attribute of ['aria-label', 'title', 'alt', 'data-filename', 'download']) {
@@ -681,7 +688,6 @@
       for (const node of entry.root.querySelectorAll('span,div,a,p,strong,li')) {
         if (samples.length >= limit) return samples;
         if (!rendered(node) || node.closest(ATTACHMENT_EXCLUDED)) continue;
-        if (node.isContentEditable || node.closest('[contenteditable="true"]')) continue;
         const text = nameNorm(cardText(node));
         if (!nameCarrier(text, node)) continue;
         samples.push({
@@ -732,7 +738,7 @@
       signals = generationSignals();
     return {
       url: location.href,
-      engineVersion: 11,
+      engineVersion: ENGINE_VERSION,
       provider: PromptFlowModel.platforms.providerFor(location.href),
       hasComposer: !!c,
       draft: c ? ctext(c) : '',
@@ -794,7 +800,7 @@
     rendered,
     sleep,
     readerVersion: R.version,
-    engineVersion: 11,
+    engineVersion: ENGINE_VERSION,
     attachmentRoots,
     attachmentSeeds,
     scanAttachment,

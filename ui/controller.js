@@ -174,6 +174,9 @@ export async function init() {
     connect()
       .then(publish)
       .catch(() => {});
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type === 'TEXTAREA_READY') reconnect();
+  });
   chrome.tabs.onActivated.addListener(reconnect);
   chrome.tabs.onUpdated.addListener(reconnect);
   setInterval(reconnect, 2500);

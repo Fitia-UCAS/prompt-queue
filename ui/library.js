@@ -71,7 +71,7 @@ export function promptCard(prompt, index, ready, handlers) {
 }
 
 export function chainCard(chain, index, handlers) {
-  const { ready, run } = panelState();
+  const { run } = panelState();
   const active = run && PromptFlowModel.ACTIVE.has(run.status),
     current = active && run.flow.id === chain.id;
   const start = h(
@@ -81,7 +81,7 @@ export function chainCard(chain, index, handlers) {
       'aria-label':
         (current ? (run.status === 'paused' ? '恢复流程 ' : '查看执行记录 ') : '运行流程 ') +
         chain.title,
-      disabled: active ? !current : !ready || !chain.steps.length,
+      disabled: active ? !current : !chain.steps.length,
       onClick: action(() => runFlow(chain.id))
     },
     h(

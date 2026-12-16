@@ -22,6 +22,7 @@ function harness(shared={},initial={}) {
         if(message.type==='COMPAT_CHECK')return{ok:true,result:{ready:true}};
         if(message.type==='PC_ACQUIRE')return{ok:true,result:{acquired:true}};
         if(message.type==='PC_RELEASE')return{ok:true};
+        if(message.type==='PF_CONFIRM_DRAFT')return{approved:!!initial.approveDraft};
         if(message.type==='PF_STATUS')return{ok:true,snapshot:structuredClone(snapshot)};
         if(message.type==='PF_CANCEL')return{ok:true};
         if(message.type==='PF_SEND'){sends.push(message.operation);return new Promise(resolve=>deliveries.push(resolve));}
@@ -57,6 +58,38 @@ test('折叠后 DOM 停留在前一条文字，当前分支原文仍可确认新
   assert.equal(h.history(dom,extra,operation).lastUser.key,dom.lastUser.key);
   assert.equal(h.history(dom,{...history,url:'https://chatgpt.com/c/other'},operation).lastUser.key,dom.lastUser.key);
   assert.equal(h.history(dom,history,null).lastUser.key,dom.lastUser.key);
+});
+
+test('第一步仅在确认后合并网页草稿，不改变流程，相同提示词只发一次',async()=>{
+  for(const [draft,approveDraft,expected] of [['开场',false,null],['开场',true,'开场\n第一步'],['第一步',true,'第一步']]){
+    const h=harness({}, {draft,approveDraft});await h.drain();
+    const started=await h.message('PF_START',{tabId:4,flow:{steps:[{text:'第一步'},{text:'下一步'}]}});
+    await h.drain();
+    assert.equal(started.ok,approveDraft,started.error);
+    assert.equal(h.sends.length,approveDraft?1:0);
+    if(!approveDraft)continue;
+    assert.equal(h.sends[0].text,expected);
+    assert.equal(h.sends[0].initialDraft,draft);
+    assert.equal(h.shared.pfRun.flow.steps[0].text,'第一步');
+    assert.equal(h.shared.pfRun.preparedDraft,undefined);
+  }
+});
+
+test('未点击时可接续本步草稿，手改或对话改变则不发',async()=>{
+  const h=harness();await h.drain();
+  await h.message('PF_START',{tabId:4,flow:{steps:[{text:'待发送'}]}});await h.drain();
+  h.deliveries[0]({ok:false,attempted:false,error:'页面已暂停'});await h.drain();
+  h.setSnapshot({draft:'我手动改过'});
+  assert.equal((await h.message('PF_RESUME')).ok,false);
+  h.setSnapshot({draft:'待发送',lastUser:{key:'other',text:'手动消息'}});
+  assert.equal((await h.message('PF_RESUME')).ok,false);
+  assert.equal(h.sends.length,1);
+  h.setSnapshot({lastUser:{key:'old-u',text:'旧消息'}});
+  const resumed=await h.message('PF_RESUME');await h.drain();
+  assert.equal(resumed.ok,true,resumed.error);
+  assert.equal(h.sends.length,2);
+  assert.equal(h.sends[1].initialDraft,'待发送');
+  assert.equal(h.sends[1].text,'待发送');
 });
 
 async function deliveredNewChat() {
@@ -266,6 +299,7 @@ test('同一运行入口先核对，空回执须明确重试；发现新内容�
   await h.message('PF_START',{tabId:4,flow:{steps:[{text:'仅一次'}]}});await h.drain();
   const pending=h.shared.pfRun.pending;await h.message('PF_AUTHORIZE_SEND',{runId:pending.runId,operationId:pending.id},true);
   h.deliveries[0]({ok:false,attempted:true,error:'SEND_RECEIPT_UNCONFIRMED: No receipt'});await h.drain();
+  h.setSnapshot({draft:'仅一次'});
   const first=await h.message('PF_RESUME');assert.match(first.error,/^RESEND_CONFIRMATION_REQUIRED:/);assert.equal(h.sends.length,1);
   const logs=h.shared.pfRun.logs.length;await h.message('PF_RESUME');assert.equal(h.shared.pfRun.logs.length,logs);
   h.setSnapshot({messages:[...before,{key:'unknown',role:'assistant',fingerprint:'new'}]});
@@ -290,6 +324,36 @@ function pausedRun(patch={}){
   return {id:'run-closed',flow:{title:'tab recovery',steps:[{text:'First'},{text:'Second'}]},tabId:4,targetUrl:url,tabTitle:'ChatGPT',
     status:'paused',phase:'ready',index:1,repeated:0,logs:[],reason:'已手动暂停',pending:null,...patch};
 }
+
+test('项目首页在第一步执行前关闭，手动恢复只连接同一项目的新标签页',async()=>{
+  const project='https://chatgpt.com/g/g-p-6ac6367e6468819195855069f223562b/project';
+  const run=pausedRun({index:0,allowNewChat:true,targetUrl:project});
+  const h=harness({pfRun:run},{url:project,lastUser:null,assistant:null});await h.drain();
+  h.closeTab(4);
+  h.openTab({id:6,url:'https://chatgpt.com/',active:true});
+  h.openTab({id:7,url:project.replace('6ac6','7ac6'),active:true});
+  assert.equal((await h.message('PF_RESUME')).ok,false);
+  assert.equal(h.sends.length,0);
+  h.openTab({id:9,url:project,active:true});
+  const result=await h.message('PF_RESUME');await h.drain();
+  assert.equal(result.ok,true,result.error);
+  assert.equal(h.shared.pfRun.tabId,9);
+  assert.equal(h.sends.length,1);
+  assert.equal(h.sends[0].text,'First');
+});
+
+test('同一项目的新标签页不接管已尝试发送的消息、已确认的草稿或后续步骤',async()=>{
+  const project='https://chatgpt.com/g/g-p-6ac6367e6468819195855069f223562b/project';
+  for(const patch of [{pending:{attemptedAt:1234}},{delivery:{attemptedAt:1234}},{preparedDraft:{original:'原草稿'}},{index:1}]){
+    const run=pausedRun({index:0,allowNewChat:true,targetUrl:project,...patch});
+    const h=harness({pfRun:run},{url:project});await h.drain();
+    h.closeTab(4);
+    h.openTab({id:9,url:project,active:true});
+    assert.equal((await h.message('PF_RESUME')).ok,false);
+    assert.equal(h.shared.pfRun.tabId,4);
+    assert.equal(h.sends.length,0);
+  }
+});
 
 test('原标签页关闭后恢复给出独立原因，诊断仍可复制且标明快照不可用',async()=>{
   const h=harness({pfRun:pausedRun()});await h.drain();

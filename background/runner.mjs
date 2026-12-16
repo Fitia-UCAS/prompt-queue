@@ -224,6 +224,16 @@ export function createRunner({
     }
     await pause(run, result?.error || '页面未确认发送结果，请核对对话后恢复');
   }
+  // Approval belongs to one composer and one dispatch, never to the saved flow.
+  function preparedDraft(snapshot, text, isRepeat = false) {
+    return {
+      original: snapshot.draft,
+      text,
+      isRepeat,
+      documentId: snapshot.documentId,
+      userKey: snapshot.lastUser?.key || ''
+    };
+  }
   async function dispatch(run, snapshot, repeatText) {
     // A tick that was abandoned by the scheduler watchdog may resume later; two
     // dispatches for the same step must never both reach the page.
@@ -248,17 +258,25 @@ export function createRunner({
       return;
     }
     run.waitComposerLogged = false;
-    if (snapshot.draft) {
-      await pause(run, '网页里有未发送草稿，请先保存或清空再恢复');
+    const current = run.flow.steps[run.index],
+      isRepeat = repeatText !== undefined,
+      draft = run.preparedDraft;
+    if (
+      (snapshot.draft || '') !== (draft?.original || '') ||
+      (draft &&
+        (draft.documentId !== snapshot.documentId ||
+          draft.userKey !== (snapshot.lastUser?.key || '') ||
+          draft.isRepeat !== isRepeat))
+    ) {
+      await pause(run, '网页草稿或对话已变化，未发送。请核对后再恢复');
       return;
     }
-    const current = run.flow.steps[run.index],
-      isRepeat = repeatText !== undefined;
     const pending = {
       id: M.id(),
       runId: run.id,
       url: run.targetUrl,
-      text: isRepeat ? repeatText : current.text,
+      text: draft ? draft.text : isRepeat ? repeatText : current.text,
+      initialDraft: draft?.original || '',
       step: run.index + 1,
       attachment: isRepeat ? null : current.attachment,
       attachments: isRepeat
@@ -282,6 +300,7 @@ export function createRunner({
       createdAt: Date.now(),
       attemptedAt: 0
     };
+    delete run.preparedDraft;
     delete run.resumeAttachmentId;
     delete run.resumeAttachmentAliases;
     delete run.resumeAttachmentIds;
@@ -418,12 +437,34 @@ export function createRunner({
           throw new Error(`附件缺失或不完整：${ref.name}`);
       }
     }
-    const snapshot = await status(tab.id, true);
+    const snapshot = await connection.connect(tab.id);
+    if (!M.sameChat(tab.url, snapshot.url)) throw new Error('连接期间对话已切换，请核对后重新运行');
     if (!snapshot.hasComposer) throw new Error('请先打开新聊天或具体对话');
-    if (snapshot.draft) throw new Error('请先保存或清空网页里的草稿');
+    let draft;
+    if (snapshot.draft) {
+      const first = flow.steps[0];
+      const prompt = M.norm(first.text);
+      const append = prompt && prompt !== snapshot.draft;
+      const answer = await chrome.tabs.sendMessage(tab.id, {
+        type: 'PF_CONFIRM_DRAFT',
+        documentId: snapshot.documentId,
+        url: snapshot.url,
+        draft: snapshot.draft,
+        action: append
+          ? '把第一步提示词接在当前草稿后面，一起发送'
+          : prompt
+            ? '草稿与第一步相同，只发送一次'
+            : '将当前草稿作为第一步的文字发送',
+        filenames: first.attachments.map((ref) => ref.name)
+      });
+      if (!answer?.approved)
+        throw new Error('流程未启动，网页草稿已保留');
+      draft = preparedDraft(snapshot, append ? snapshot.draft + '\n' + first.text : snapshot.draft);
+    }
     const run = {
       id: M.id(),
       flow,
+      preparedDraft: draft,
       tabId: tab.id,
       tabTitle: M.platforms.names[M.platforms.providerFor(tab.url)],
       targetUrl: snapshot.url,
@@ -446,38 +487,24 @@ export function createRunner({
   async function resume(retry = false) {
     const run = await getRun();
     if (!run || run.status !== 'paused') throw new Error('没有暂停的流程');
-    let snapshot = null,
-      closed = false;
+    let snapshot;
     try {
-      snapshot = await status(run.tabId, true);
+      snapshot = await connection.connect(run.tabId);
     } catch (error) {
       if (!/^TARGET_TAB_/.test(error.message)) throw error;
-      closed = true;
     }
-    if (closed) {
+    if (!snapshot || !matchTarget(run, snapshot)) {
       const target = await rebind(run);
-      if (!target.tab)
-        throw new Error(
-          target.error ||
-            'TARGET_TAB_CLOSED: Reopen the conversation bound to this flow before resuming'
-        );
+      if (!target.tab || target.tab.id === run.tabId)
+        throw new Error(target.error || '请回到流程锁定的原对话');
+      snapshot = await connection.connect(target.tab.id);
+      if (!M.sameChat(run.targetUrl, snapshot.url)) throw new Error('请回到流程锁定的原对话');
+      if (!M.conversationPath(run.targetUrl) && (snapshot.lastUser || snapshot.draft || snapshot.generating))
+        throw new Error('这个页面已有消息或草稿，请先核对后再恢复');
       run.tabId = target.tab.id;
       run.tabTitle = M.platforms.names[M.platforms.providerFor(target.tab.url)] || run.tabTitle;
       log(run, `Rebound to reopened conversation (tab ${run.tabId})`);
-      await save(run);
-      snapshot = await status(run.tabId, true);
-    } else if (!matchTarget(run, snapshot)) {
-      const target = await rebind(run);
-      if (target.tab && target.tab.id !== run.tabId) {
-        run.tabId = target.tab.id;
-        run.tabTitle = M.platforms.names[M.platforms.providerFor(target.tab.url)] || run.tabTitle;
-        log(run, `Rebound to reopened conversation (tab ${run.tabId})`);
-        await save(run);
-        snapshot = await status(run.tabId, true);
-      }
-      if (!matchTarget(run, snapshot)) throw new Error('请回到流程锁定的原对话');
     }
-    if (!matchTarget(run, snapshot)) throw new Error('请回到流程锁定的原对话');
     if (snapshot.operation) throw new Error('页面正在结束上一个操作，请稍后再恢复');
     // A manual resume means the user checked the conversation; let a partial DOM
     // still accept the delivery when the newest user message matches exactly.
@@ -512,8 +539,17 @@ export function createRunner({
             'RESEND_CONFIRMATION_REQUIRED: No new message was found. Confirm before resending this step.'
           );
       }
-      if (snapshot.draft || snapshot.generating)
-        throw new Error('请先核对并清空残留草稿和附件，等待当前回答完成');
+      if (snapshot.generating) throw new Error('请等待当前回答完成');
+      if (snapshot.draft) {
+        const pending = run.pending;
+        if (
+          (snapshot.draft !== M.norm(pending.text) && snapshot.draft !== pending.initialDraft) ||
+          (snapshot.lastUser?.key || '') !== pending.baselineUserKey ||
+          (snapshot.assistant?.key || '') !== pending.baselineAssistantKey
+        )
+          throw new Error('草稿或对话与暂停时不同，未发送。请先保存或清空草稿');
+        run.preparedDraft = preparedDraft(snapshot, pending.text, pending.isRepeat);
+      }
       if (!run.pending.attemptedAt && (run.pending.attachments?.length || run.pending.attachment)) {
         const refs =
           run.pending.attachments || (run.pending.attachment ? [run.pending.attachment] : []);
@@ -525,6 +561,7 @@ export function createRunner({
       run.phase = run.pending.isRepeat ? 'waiting' : 'ready';
       run.pending = null;
     }
+    if (!snapshot.draft) delete run.preparedDraft;
     if (retry && run.phase === 'waiting') {
       if (snapshot.draft || snapshot.generating) throw new Error('请先清空草稿并等待当前回答完成');
       run.phase = 'ready';

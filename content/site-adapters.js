@@ -2,6 +2,7 @@ import { wrapGeminiUpload } from './gemini-upload.mjs';
 import { createDeepSeekAdapter } from './deepseek-adapter.mjs';
 import {
   visible,
+  readComposer,
   enabledComposer,
   enabledButton,
   fileInputEnabled,
@@ -26,6 +27,7 @@ class Adapter {
 const filename = (name) => name.replace(/\(\d+\)(?=\.[^.]*$|$)/, '');
 class ChatGPTAdapter extends Adapter {
   id = 'chatgpt';
+  readComposer = readComposer;
   uploadAttempt = null;
   matchesAdapterDomain() {
     return /chatgpt\.com|chat\.openai\.com/.test(window.location.hostname);

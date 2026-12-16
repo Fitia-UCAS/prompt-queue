@@ -66,11 +66,14 @@ export function createConnection({
           tabId +
           ')'
       );
+    if (inject) await ensureSiteHost(bound);
     try {
       let response = await ask(tabId);
-      if (!response?.ok)
-        throw failure('WEB_NOT_CONNECTED', 'The page did not answer the extension status request');
-      if (response.snapshot.reader?.version !== 11 || response.snapshot.engineVersion !== 11) {
+      // The site host can answer COMPAT_CHECK while the flow bridge is missing.
+      // In that case Edge resolves PF_STATUS with no response instead of rejecting.
+      if (!response?.ok || !response.snapshot)
+        throw new Error('The page did not answer the extension status request');
+      if (response.snapshot.reader?.version !== 11 || response.snapshot.engineVersion !== 13) {
         const tab = await chrome.tabs.get(tabId);
         if (!M.allowedUrl(tab.url)) throw new Error('目标页已离开支持的聊天网站');
         await chrome.scripting.executeScript({
@@ -143,7 +146,12 @@ export function createConnection({
     const bound = await tabState(run.tabId);
     const matches = (tab) => !!tab && M.allowedUrl(tab.url) && M.sameChat(run.targetUrl, tab.url);
     if (matches(bound.tab)) return { tab: bound.tab, rebound: false };
-    if (!M.conversationPath(run.targetUrl))
+    const stable = M.conversationPath(run.targetUrl);
+    const unstarted =
+      !bound.tab && run.allowNewChat && !M.temporaryConversation(run.targetUrl) &&
+      run.index === 0 && run.phase === 'ready' && !run.pending && !run.delivery &&
+      !run.sentAt && !run.preparedDraft;
+    if (!stable && !unstarted)
       return {
         tab: null,
         rebound: false,
@@ -162,8 +170,10 @@ export function createConnection({
           ? '请回到流程锁定的原对话'
           : 'TARGET_TAB_CLOSED: Reopen the conversation bound to this flow before resuming'
       };
-    const tab = candidates.find((item) => item.active) || candidates[0];
-    return { tab, rebound: true };
+    const active = candidates.filter((item) => item.active);
+    if (!stable && candidates.length > 1 && active.length !== 1)
+      return { tab: null, error: '同一入口开了多个标签页，请只保留要使用的页面再恢复' };
+    return { tab: active[0] || candidates[0], rebound: true };
   }
   function historySnapshot(dom, history, operation) {
     if (!M.sameChat(dom.url, history.url)) return dom;
@@ -341,31 +351,26 @@ export function createConnection({
       snapshotCauseCode: meta.causeCode || ''
     };
   }
-  async function connect(tabId) {
-    const tab = await chrome.tabs.get(Number(tabId)),
-      provider = providerFor(tab.url);
-    if (!provider) throw new Error('请选择 ChatGPT、Gemini 或 DeepSeek 网页');
-    {
-      let result = await chrome.tabs
-        .sendMessage(tab.id, { type: 'COMPAT_CHECK', payload: {} })
-        .catch(() => null);
-      if (!result?.ok || !result.result?.ready) {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ['content/loader.js']
-        });
-        for (let attempt = 0; attempt < 10; attempt++) {
-          await sleep(150);
-          result = await chrome.tabs
-            .sendMessage(tab.id, { type: 'COMPAT_CHECK', payload: {} })
-            .catch(() => null);
-          if (result?.ok && result.result?.ready) break;
-        }
-      }
-      if (!result?.ok || !result.result?.ready)
-        throw new Error('尚未找到聊天输入框，请等待网页加载完成后重试');
+  async function ensureSiteHost(tab) {
+    if (!providerFor(tab.url)) throw new Error('请选择 ChatGPT、Gemini 或 DeepSeek 网页');
+    const check = () => chrome.tabs
+      .sendMessage(tab.id, { type: 'COMPAT_CHECK', payload: {} })
+      .catch(() => null);
+    const result = await check();
+    if (result?.ok && result.result?.ready) return;
+    if (!result?.ok) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ['content/loader.js']
+      });
     }
-    return status(tab.id, true);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await sleep(150);
+      const reply = await check();
+      if (reply?.ok && reply.result?.ready) return;
+    }
+    throw new Error('尚未找到聊天输入框，请等待网页加载完成后重试');
   }
+  const connect = (tabId) => status(Number(tabId), true);
   return { status, connect, rebind, tabState, historySnapshot, matchTarget, diagnostic };
 }

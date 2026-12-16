@@ -74,13 +74,23 @@ const UI_ERRORS = [
   [/^WEB_NOT_CONNECTED: /, '网页未连接：请刷新目标聊天页面后恢复'],
   [/^WEB_INJECT_FAILED: /, '无法连接到网页：请刷新目标聊天页面后重试']
 ];
+function showRequestError(error) {
+  if (error.message.startsWith('TARGET_TAB_CLOSED:') && runState && !M.conversationPath(runState.targetUrl)) {
+    const sent = runState.pending || runState.delivery || runState.index > 0;
+    notice(sent
+      ? '原标签页已关闭，无法确认发送进度。请先核对聊天记录，避免重复发送。'
+      : '原标签页已关闭。请重新打开原来的项目页或新聊天页，再点恢复。');
+    return;
+  }
+  const known = UI_ERRORS.find(([pattern]) => pattern.test(error.message));
+  notice(known ? known[1] : error.message);
+}
 const task = (action) => async (event) => {
   try {
     await action(event);
   } catch (error) {
     if (!(error instanceof WorkflowRequestError)) console.error('[PromptQueue UI]', error);
-    const known = UI_ERRORS.find(([pattern]) => pattern.test(error.message));
-    notice(known ? known[1] : error.message);
+    showRequestError(error);
   }
 };
 async function importStage(stage, action) {
@@ -882,7 +892,11 @@ $('target').onchange = task(updateConnection);
 $('refresh-connection').onclick = task(async () => {
   await refreshTabs();
   const tabId = Number($('target').value);
-  if (tabId) await rpc('PF_CONNECT', { tabId });
+  if (!tabId) {
+    notice(runState && M.ACTIVE.has(runState.status) ? '找不到原来的聊天页面，请重新打开后再恢复' : '请先选择目标对话');
+    return;
+  }
+  await rpc('PF_CONNECT', { tabId });
   await updateConnection();
 });
 $('chat-file').onchange = task(async (event) => {
@@ -1168,4 +1182,4 @@ chrome.tabs.onUpdated.addListener((id, info) => {
     if (query.has('imported') && $('steps').firstElementChild)
       $('steps').firstElementChild.open = true;
   }
-})().catch((error) => notice(error.message));
+})().catch(showRequestError);

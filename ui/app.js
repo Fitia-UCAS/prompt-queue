@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { init, subscribe, markSelected } from './controller.js';
+import { init, panelState, subscribe, markSelected } from './controller.js';
 import {
   listPrompts,
   listFlows,
@@ -11,8 +11,6 @@ import {
   exportBackup
 } from '../shared/library.js';
 import {
-  target,
-  compatibility,
   platformFor,
   insertPrompt,
   sendPrompt,
@@ -159,29 +157,27 @@ const initialLoad = reload().catch((error) => {
   state.loading = false;
   if (state.view === 'main') view.renderContent();
 });
-subscribe((current) => {
+function syncPanel(current) {
   const changed =
+    state.ready !== current.ready ||
     JSON.stringify(state.chains) !== JSON.stringify(current.chains) ||
     JSON.stringify(state.run) !== JSON.stringify(current.run);
+  state.ready = current.ready;
+  state.platform = platformFor(current.tab?.url);
   state.chains = current.chains;
   state.run = current.run;
   if (state.view !== 'main') return;
   view.updateConnection();
   if (changed) view.renderContent();
-});
+}
+subscribe(syncPanel);
+syncPanel(panelState());
 chrome.runtime.onMessage.addListener((message) => {
   if (!message || typeof message !== 'object') return;
   const type = message.type;
   if (type === 'OPEN_NEW_PROMPT') edit();
   if (type === 'OPEN_EDIT_PROMPT' && message.payload?.promptId) openById(message.payload.promptId);
   if (type === 'FOCUS_SEARCH' && state.view === 'main') view.focusSearch();
-  if (type === 'TEXTAREA_READY') {
-    state.ready = true;
-    if (state.view === 'main') {
-      view.renderContent();
-      view.updateConnection();
-    }
-  }
   if (type === 'DB_CLEARED' || type === 'PROMPTS_IMPORTED') {
     if (state.view !== 'main') showView('main');
     reload();
@@ -198,8 +194,6 @@ chrome.runtime.onMessage.addListener((message) => {
     if (status === 'cancelled') showToast({ variant: 'info', message: '流程已取消' });
   }
 });
-state.ready = await compatibility();
-state.platform = platformFor((await target())?.url);
 await initialLoad;
 if (state.view === 'main') {
   view.renderContent();

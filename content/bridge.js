@@ -14,7 +14,7 @@
     observer = null;
   const snapshot = () => ({
     ...E.snapshot(),
-    bridgeVersion: 2,
+    bridgeVersion: 3,
     documentId,
     operation: active ? { id: active.id, attempted: active.attempted } : null
   });
@@ -418,7 +418,7 @@
         throw new Error(
           'UPLOAD_COMPOSER_CHANGED: Attachment composer was replaced; reconnect before resuming'
         );
-      if (E.ctext(current))
+      if (E.ctext(current) !== (op.initialDraft || ''))
         throw new Error('UPLOAD_DRAFT_CHANGED: Draft text changed while uploading');
       const scan = E.scanAttachment(current, ref);
       const error = uploadError(scan.root || form);
@@ -710,7 +710,7 @@
         while (Date.now() < stop) {
           await E.sleep(250);
           guard(op);
-          if (E.composer() !== c || !form.isConnected || E.ctext(c))
+          if (E.composer() !== c || !form.isConnected || E.ctext(c) !== (op.initialDraft || ''))
             throw new Error('UPLOAD_COMPOSER_CHANGED: Draft or composer changed');
           const scan = E.scanAttachmentSet(c, refs),
             error = uploadError(form);
@@ -740,7 +740,7 @@
     while (Date.now() - startedAt < UPLOAD_BUDGET_MS) {
       await E.sleep(250);
       guard(op);
-      if (E.composer() !== c || !form.isConnected || E.ctext(c))
+      if (E.composer() !== c || !form.isConnected || E.ctext(c) !== (op.initialDraft || ''))
         throw new Error('UPLOAD_COMPOSER_CHANGED: Draft or composer changed');
       const scan = E.scanAttachmentSet(c, refs),
         error = uploadError(form);
@@ -880,8 +880,9 @@
           previous: op.previousUpload,
           observedNames: prior?.names
         });
-      if (initial.draft)
-        throw new Error('DRAFT_NOT_EMPTY: Save or clear the existing draft before running');
+      const initialDraft = op.initialDraft || '';
+      if ((initial.draft || '') !== initialDraft || (initialDraft && op.documentId !== documentId))
+        throw new Error('DRAFT_CHANGED: The draft changed before this step');
       if (refs.length > 1 && existing) {
         if (!op.reuseAttachments || setBefore.state !== 'match') {
           const detail =
@@ -903,9 +904,11 @@
           ? evidenceOf(reported, selectionOf(prior), aliasList(op))
           : { identity: 'none' };
         const block = (code, summary) => {
+          if (!reported) throw new Error(code + ': ' + summary);
+          const detail = describeScan(reported);
           lastUploadState.stage = 'preflight-blocked';
-          lastUploadState.decision = { code, detail: describeScan(reported) };
-          throw new Error(code + ': ' + summary + ' (' + describeScan(reported) + ')');
+          lastUploadState.decision = { code, detail };
+          throw new Error(code + ': ' + summary + ' (' + detail + ')');
         };
         if (!op.attachment || !op.reuseAttachment)
           block(
@@ -948,9 +951,9 @@
       }
       guard(op);
       const c = E.composer();
-      if (!c || c !== initialComposer || E.ctext(c))
+      if (!c || c !== initialComposer || E.ctext(c) !== initialDraft)
         throw new Error('DRAFT_CHANGED: Composer changed before sending');
-      if (op.text) {
+      if (op.text && initialDraft !== op.text) {
         op.writing = true;
         try {
           E.fill(c, op.text);
@@ -1008,6 +1011,7 @@
         E.composer() !== c ||
         M.echoNorm(E.ctext(c)) !== M.echoNorm(op.text) ||
         E.generating() ||
+        (!refs.length && E.attachmentRoots(c).some(({ root }) => attachmentsPresent(root))) ||
         (chatAttachments && !chatAttachmentsReady(c, refs, op))
       )
         throw new Error('PAGE_CHANGED: The page changed before sending');
@@ -1044,7 +1048,7 @@
       ) {
         op.writing = true;
         try {
-          E.fill(preparedDraft.composer, '');
+          E.fill(preparedDraft.composer, op.initialDraft || '');
         } catch {
           // Keep the original failure; the remaining draft is shown on resume.
         } finally {
@@ -1076,6 +1080,19 @@
     if (disposed) return;
     if (message?.type === 'PF_STATUS') {
       reply(respond, { ok: true, snapshot: snapshot() });
+      return;
+    }
+    if (message?.type === 'PF_CONFIRM_DRAFT') {
+      const composer = E.composer();
+      const unchanged = () => !active && composer && E.composer() === composer &&
+        documentId === message.documentId && location.href === message.url &&
+        E.ctext(composer) === message.draft;
+      const files = message.filenames.length ? '\n附件：' + message.filenames.join('、') : '';
+      const approved = unchanged() && window.confirm(
+        'PromptQueue 即将开始执行。' + message.action + '。' + files +
+        '\n\n确定后继续执行流程。取消则保留草稿，不启动流程。'
+      ) && unchanged();
+      reply(respond, { approved: !!approved });
       return;
     }
     if (message?.type === 'PF_CANCEL') {
